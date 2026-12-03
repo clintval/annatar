@@ -14,10 +14,7 @@ Convert a multi-sample VCF of single cells into an AnnData h5ad.
 Install with pip, mamba, conda, or run directly with pixi:
 
 ```bash
-pixi exec \
-    --channel conda-forge \
-    --channel bioconda \
-    annatar --help
+pixi exec -c conda-forge -c bioconda annatar --help
 ```
 
 ## Introduction
