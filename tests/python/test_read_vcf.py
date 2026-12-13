@@ -11,6 +11,7 @@ import pytest
 from conftest import DATA
 from conftest import logged
 from conftest import read_quietly
+from conftest import stored
 
 import annatar
 
@@ -161,27 +162,47 @@ def test_sparse_arrays_arrive_without_a_copy():
             assert not memory_owner(array).flags.owndata
 
 
-def test_x_is_capped_at_this_alts_read_count():
-    adata = read_quietly(DATA / "capped-copies.vcf")
-    x = np.asarray(adata.X.todense())
+def test_x_is_alt_reads_over_ref_and_alt_reads_on_its_own_row():
+    adata = read_quietly(DATA / "alt-fraction.vcf")
+    assert adata.X.dtype == np.float32
+    x = stored(adata.X)
     g, t = adata.var_names.get_loc("chr1:200:A:G"), adata.var_names.get_loc("chr1:200:A:T")
-    assert x[:, adata.var_names.get_loc("chr1:100:A:G")].tolist() == [1, 2, 2, 2, 0, 0, 0, 0, 0, 0]
-    assert x[:, g].tolist() == [1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
-    assert x[:, t].tolist() == [0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    nan = np.nan
+    expected = [1, 1, 1, 1, nan, nan, 0.4, 0.5, nan, nan]
+    np.testing.assert_allclose(x[:, adata.var_names.get_loc("chr1:100:A:G")], expected)
+    np.testing.assert_allclose(x[:, g], [1, 1, nan, 1, nan, nan, 0.25, nan, 0, 0])
+    np.testing.assert_allclose(x[:, t], [1, 1, 1, 1, nan, 0.6, 0, nan, 0, 0])
 
 
-def test_a_missing_alt_count_gives_the_same_x_as_a_zero_count():
-    adata = read_quietly(DATA / "capped-copies.vcf")
-    missing, zero = adata.obs_names.get_loc("c9"), adata.obs_names.get_loc("c10")
-    variant = adata.var_names.get_loc("chr1:100:A:G")
-    x = np.asarray(adata.X.todense())
-    gt = np.asarray(adata.layers["GT"].todense())
-    assert x[missing, variant] == x[zero, variant] == 0
-    assert gt[missing, variant] == gt[zero, variant] == 2
+def test_x_is_stored_where_the_row_has_reads():
+    adata = read_quietly(DATA / "alt-fraction.vcf")
+    column = adata.X[:, adata.var_names.get_loc("chr1:200:A:G")].tocoo()
+    reference_only, other_alt_only, no_reads = (
+        adata.obs_names.get_loc(c) for c in ("c9", "c3", "c5")
+    )
+    assert column.data[column.row == reference_only].tolist() == [0]
+    assert other_alt_only not in column.row
+    assert no_reads not in column.row
+
+
+def test_a_missing_count_leaves_x_unstored_only_on_its_row():
+    adata = read_quietly(DATA / "alt-fraction.vcf")
+    cell = adata.obs_names.get_loc("c6")
+    g, t = adata.var_names.get_loc("chr1:200:A:G"), adata.var_names.get_loc("chr1:200:A:T")
+    assert np.isnan(stored(adata.X)[cell, g])
+    assert stored(adata.X)[cell, t] == pytest.approx(0.6)
+
+
+def test_x_does_not_depend_on_gt():
+    adata = read_quietly(DATA / "alt-fraction.vcf")
+    without = read_quietly(DATA / "alt-fraction.vcf", exclude_fields=["FORMAT/GT"])
+    assert "GT" not in without.layers
+    for array in ("data", "indices", "indptr"):
+        assert np.array_equal(getattr(adata.X, array), getattr(without.X, array))
 
 
 def test_gt_holds_the_copies_as_the_vcf_called_them():
-    adata = read_quietly(DATA / "capped-copies.vcf")
+    adata = read_quietly(DATA / "alt-fraction.vcf")
     assert adata.layers["GT"].dtype == np.int8
     gt = np.asarray(adata.layers["GT"].todense())
     g, t = adata.var_names.get_loc("chr1:200:A:G"), adata.var_names.get_loc("chr1:200:A:T")
@@ -198,18 +219,20 @@ def test_gt_counts_copies_as_every_genotype_shape_calls_them():
     assert gt[:, adata.var_names.get_loc("chr1:100:A:G")].tolist() == expected
 
 
-def test_a_header_without_gt_has_no_gt_layer():
+def test_a_header_without_gt_has_no_gt_layer_and_still_has_x():
     adata = read_quietly(DATA / "no-gt.vcf")
     assert "GT" not in adata.layers
-    assert adata.X.nnz == 0
+    np.testing.assert_allclose(stored(adata.X)[:, 0], [0.375, 0, np.nan])
 
 
-def test_a_cap_leaves_the_reads_in_the_layers():
-    adata = read_quietly(DATA / "capped-copies.vcf")
+PARTLY_MISSING_AD = {"alt-fraction.vcf", "missing-alt-reads-elsewhere.vcf", "missing-ref-count.vcf"}
+
+
+def row_fractions(adata):
+    ref = np.asarray(adata.layers["AD_ref"].todense())
     alt = np.asarray(adata.layers["AD_alt"].todense())
-    expected = [1, 2, 5, 2, 0, 0, 2, 1, 0, 0]
-    assert alt[:, adata.var_names.get_loc("chr1:100:A:G")].tolist() == expected
-    assert adata.X.data.min() > 0
+    depth = ref + alt
+    return np.divide(alt, depth, out=np.full(depth.shape, np.nan), where=depth > 0)
 
 
 @pytest.mark.parametrize(
@@ -217,25 +240,23 @@ def test_a_cap_leaves_the_reads_in_the_layers():
     [p for p in FIXTURES if p.suffix == ".vcf" and p.name != "sites-only.vcf"],
     ids=lambda p: p.name,
 )
-def test_x_never_exceeds_an_alt_count(path):
+def test_x_is_rebuilt_from_the_ad_layers_of_its_row(path):
     adata = read_quietly(path)
-    x = np.asarray(adata.X.todense())
-    alt = np.asarray(adata.layers["AD_alt"].todense())
-    assert (x <= alt).all()
-    assert x.sum() <= alt.sum()
+    assert adata.X.dtype == np.float32
+    x, rebuilt = stored(adata.X), row_fractions(adata).astype(np.float32)
+    held = ~np.isnan(x)
+    np.testing.assert_array_equal(x[held], rebuilt[held])
+    if path.name not in PARTLY_MISSING_AD:
+        np.testing.assert_array_equal(held, ~np.isnan(rebuilt))
 
 
-@pytest.mark.parametrize(
-    "path",
-    [p for p in FIXTURES if p.suffix == ".vcf" and p.name not in ("sites-only.vcf", "no-gt.vcf")],
-    ids=lambda p: p.name,
-)
-def test_x_is_gt_capped_at_the_alt_count(path):
-    adata = read_quietly(path)
-    x = np.asarray(adata.X.todense())
-    gt = np.asarray(adata.layers["GT"].todense())
-    alt = np.asarray(adata.layers["AD_alt"].todense())
-    assert np.array_equal(x, np.minimum(gt, alt))
+def test_pooled_ad_layers_agree_with_x():
+    adata = read_quietly(DATA / "multiallelic.vcf")
+    ref = np.asarray(adata.layers["AD_ref"].sum(axis=0)).ravel()
+    alt = np.asarray(adata.layers["AD_alt"].sum(axis=0)).ravel()
+    weights = np.asarray(adata.layers["AD_ref"].todense() + adata.layers["AD_alt"].todense())
+    pooled = np.nansum(stored(adata.X) * weights, axis=0) / weights.sum(axis=0)
+    np.testing.assert_allclose(pooled, alt / (ref + alt), 1e-6)
 
 
 def test_contigs_come_from_the_header_in_its_order(tmp_path):

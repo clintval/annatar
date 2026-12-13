@@ -19,7 +19,7 @@ use crate::alleles::{is_skipped_alt, is_structural, vep_alleles};
 use crate::consequence::{VEP_RELEASE, rank, vep_major};
 use crate::csq::{CsqEntry, CsqIndex, parse_entries};
 use crate::fields::{Exclusions, FieldPlan, FieldSpec, Kind, Section, Shape, plan_fields};
-use crate::genotype::{capped_copies, copies_of_alt};
+use crate::genotype::copies_of_alt;
 use crate::input::{VariantSource, open_variants};
 use crate::matrix::{Cell, SparseBuilder};
 use crate::output::{Column, Output, UnsValue, X_ENCODING};
@@ -84,7 +84,8 @@ pub fn convert(config: &Config) -> anyhow::Result<Output> {
         genes: genes.as_ref().map(|genes| &genes.value),
         mane: mane.as_ref().map(|mane| &mane.value),
     };
-    let has_gt = header.formats().contains_key("GT");
+    let has_gt =
+        header.formats().contains_key("GT") && !config.exclusions.contains(Section::Format, "GT");
     let mut conversion = Conversion::new(&plan, lookups, &config.exclusions, samples.len(), has_gt);
     if let Some(name) = conversion.var.duplicate_column() {
         bail!("two fields make the var column {name}");
@@ -166,9 +167,6 @@ fn warn_about_counts(skipped_alts: u64, structural_without_entry: u64, records_w
 fn check_required_fields(exclusions: &Exclusions) -> anyhow::Result<()> {
     if exclusions.contains(Section::Format, "AD") {
         bail!("FORMAT/AD is required");
-    }
-    if exclusions.contains(Section::Format, "GT") {
-        bail!("FORMAT/GT cannot be excluded: X comes from it");
     }
     Ok(())
 }
@@ -269,7 +267,7 @@ fn check_layer_names(plan: &FieldPlan) -> anyhow::Result<()> {
 
 fn warn_about_header(header: &Header, csq: Option<&CsqIndex>) {
     if !header.formats().contains_key("GT") {
-        warn!("the VCF declares no FORMAT/GT, so X is empty");
+        warn!("the VCF declares no FORMAT/GT, so there is no GT layer");
     }
     let missing = csq.map(missing_tie_fields).unwrap_or_default();
     if !missing.is_empty() {
@@ -488,6 +486,7 @@ impl<'r> RecordSamples<'r> {
         specs: &[FieldSpec],
         n_obs: usize,
         n_alts: usize,
+        has_gt: bool,
     ) -> anyhow::Result<Self> {
         let samples = record.samples();
         let layers: Vec<_> = specs.iter().map(|spec| samples.select(&spec.id)).collect();
@@ -499,7 +498,7 @@ impl<'r> RecordSamples<'r> {
                 }
             }
         }
-        let gt = samples.select("GT");
+        let gt = if has_gt { samples.select("GT") } else { None };
         let ad = samples.select("AD");
         for sample in 0..n_obs {
             check_genotype(value_at(gt.as_ref(), sample), n_alts)?;
@@ -584,6 +583,15 @@ fn float_at(value: Option<&SampleValue>, position: usize) -> Option<f32> {
     value.filter(|x| !x.is_nan())
 }
 
+/// The ALT count over the REF and ALT counts, or `None` when they are missing or sum to zero.
+#[allow(clippy::cast_possible_truncation)]
+fn alt_fraction(depths: &[Option<i32>], allele: usize) -> Option<f32> {
+    let reference = f64::from(depths.first().copied().flatten()?);
+    let alt = f64::from(depths.get(allele).copied().flatten()?);
+    let depth = reference + alt;
+    (depth > 0.0).then(|| (alt / depth) as f32)
+}
+
 fn reads_at(depths: &[Option<i32>], position: usize) -> u64 {
     let reads = depths.get(position).copied().flatten().unwrap_or(0);
     u64::from(reads.unsigned_abs())
@@ -642,6 +650,7 @@ struct Conversion<'a> {
     lookups: Lookups<'a>,
     var: VarTable,
     matrix: SparseBuilder,
+    has_gt: bool,
     n_sites_covered: Vec<i64>,
     n_sites_alt: Vec<i64>,
     skipped_alts: u64,
@@ -699,6 +708,7 @@ impl<'a> Conversion<'a> {
             } else {
                 matrix
             },
+            has_gt,
             n_sites_covered: vec![0; n_obs],
             n_sites_alt: vec![0; n_obs],
             skipped_alts: 0,
@@ -718,7 +728,8 @@ impl<'a> Conversion<'a> {
         self.warn_about_unranked_terms(&entries);
         let info = read_info(record, &self.plan.info, alts.len())?;
         let n_obs = self.n_sites_covered.len();
-        let samples = RecordSamples::read(record, &self.plan.format, n_obs, alts.len())?;
+        let samples =
+            RecordSamples::read(record, &self.plan.format, n_obs, alts.len(), self.has_gt)?;
         if alts.is_empty() {
             self.records_without_alt += 1;
         }
@@ -799,10 +810,11 @@ impl<'a> Conversion<'a> {
         for (row, sample) in (0u32..).zip(0..n_obs) {
             samples.fill_alleles(sample, &mut alleles);
             let depths = samples.allelic_depths(sample);
-            let reads = depths.get(allele).copied().flatten();
             let copies = copies_of_alt(&alleles, allele);
             self.matrix.push_called(row, copies);
-            self.matrix.push_copies(row, capped_copies(copies, reads));
+            if let Some(fraction) = alt_fraction(depths, allele) {
+                self.matrix.push_fraction(row, fraction);
+            }
             let has_reads = depths.iter().flatten().any(|reads| *reads > 0);
             for (slot, &(layer, position, kind)) in slots.iter().enumerate() {
                 let cell = samples.cell(layer, sample, position, kind);
@@ -883,6 +895,33 @@ mod tests {
     #[case("'vep --cache'", false)]
     fn minimal_is_a_whole_token(#[case] command_line: &str, #[case] expected: bool) {
         assert_eq!(names_minimal(command_line), expected);
+    }
+
+    #[rstest]
+    #[case(&[Some(5), Some(3)], 1, Some(0.375))]
+    #[case(&[Some(0), Some(4)], 1, Some(1.0))]
+    #[case(&[Some(7), Some(0)], 1, Some(0.0))]
+    #[case(&[Some(1), Some(1), Some(1)], 2, Some(0.5))]
+    #[case(&[Some(2), Some(3), Some(5)], 2, Some(5.0 / 7.0))]
+    #[case(&[Some(0), Some(0), Some(4)], 1, None)]
+    #[case(&[Some(0), Some(0), Some(4)], 2, Some(1.0))]
+    #[case(&[Some(0), Some(0)], 1, None)]
+    #[case(&[None, Some(5)], 1, None)]
+    #[case(&[Some(0), None, Some(3)], 1, None)]
+    #[case(&[Some(0), None, Some(3)], 2, Some(1.0))]
+    #[case(&[], 1, None)]
+    fn x_is_alt_over_ref_and_alt_on_its_own_row(
+        #[case] depths: &[Option<i32>],
+        #[case] allele: usize,
+        #[case] expected: Option<f32>,
+    ) {
+        assert_eq!(alt_fraction(depths, allele), expected);
+    }
+
+    #[test]
+    fn deep_counts_do_not_overflow_the_sum() {
+        let depths = [Some(i32::MAX), Some(i32::MAX)];
+        assert_eq!(alt_fraction(&depths, 1), Some(0.5));
     }
 
     #[test]

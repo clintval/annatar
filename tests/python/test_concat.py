@@ -4,6 +4,7 @@ import pytest
 import scipy.sparse as sp
 from conftest import DATA
 from conftest import read_quietly
+from conftest import stored
 from test_parity import assert_same_anndata
 
 import annatar
@@ -169,7 +170,7 @@ def test_the_first_library_wins_a_disagreement():
 def test_types_survive_the_merge():
     a, b = read("typed-fields.vcf"), read("basic.vcf")
     merged = annatar.concat([a, b])
-    assert merged.X.dtype == np.int8
+    assert merged.X.dtype == np.float32
     assert sp.isspmatrix_csr(merged.X)
     for library in (a, b):
         for name, layer in library.layers.items():
@@ -249,11 +250,22 @@ def test_a_merge_writes_and_reads_back(tmp_path):
 
 
 def test_gt_merges_like_any_layer():
-    a, b = read("capped-copies.vcf"), read("no-gt.vcf")
+    a, b = read("alt-fraction.vcf"), read("no-gt.vcf")
     merged = annatar.concat({"a": a, "b": b})
     assert merged.layers["GT"].dtype == np.int8
     assert merged.layers["GT"].sum() == a.layers["GT"].sum()
     assert merged[merged.obs["library"] == "b"].layers["GT"].nnz == 0
+
+
+def test_x_keeps_its_stored_zeros_across_different_variants():
+    a, b = read("alt-fraction.vcf"), read("copies.vcf")
+    assert (a.X.data == 0).any() and (b.X.data == 0).any()
+    assert not a.var_names.equals(b.var_names)
+    merged = annatar.concat({"a": a, "b": b})
+    assert merged.X.nnz == a.X.nnz + b.X.nnz
+    for name, library in (("a", a), ("b", b)):
+        part = merged[merged.obs["library"] == name, library.var_names].X
+        np.testing.assert_array_equal(stored(part), stored(library.X))
 
 
 def test_nothing_to_merge_raises():

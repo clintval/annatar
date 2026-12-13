@@ -5,6 +5,7 @@ import sys
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import annatar
@@ -16,6 +17,13 @@ DATA = REPO / "tests" / "data"
 
 def logged(run: subprocess.CompletedProcess, level: str) -> list[str]:
     return re.findall(rf"^\[\S+ {level}\s+\S+\] (.*)$", run.stderr, flags=re.MULTILINE)
+
+
+def stored(matrix):
+    values = np.full(matrix.shape, np.nan)
+    entries = matrix.tocoo()
+    values[entries.row, entries.col] = entries.data
+    return values
 
 
 def read_quietly(path, **options):

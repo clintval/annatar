@@ -24,7 +24,7 @@ with open("smoke.vcf", "w") as sink:
 
 adata = annatar.read_vcf("smoke.vcf")
 assert adata.shape == (2, 1), adata.shape
-assert adata.X.dtype == "int8", adata.X.dtype
+assert adata.X.dtype == "float32", adata.X.dtype
 
 shown = subprocess.run([COMMAND, "--help"], check=True, capture_output=True, text=True)
 assert "merge" in shown.stdout, shown.stdout

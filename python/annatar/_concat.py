@@ -7,9 +7,12 @@ from typing import Any
 
 import anndata as ad
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from anndata import AnnData
+from scipy.sparse import csr_matrix
 from scipy.sparse import issparse
+from scipy.sparse import vstack
 
 from annatar import _native
 from annatar._vcf import StrPath
@@ -48,8 +51,8 @@ def _read(path: StrPath) -> AnnData:
         raise ValueError(f"{path} is not annatar's h5ad: {error}") from error
 
 
-def _is_sparse_integer(matrix: Any) -> bool:
-    return issparse(matrix) and np.issubdtype(matrix.dtype, np.integer)
+def _is_sparse(matrix: Any, kind: npt.DTypeLike) -> bool:
+    return issparse(matrix) and np.issubdtype(matrix.dtype, kind)
 
 
 def _is_whole(column: pd.Series) -> bool:
@@ -59,9 +62,10 @@ def _is_whole(column: pd.Series) -> bool:
 def _load(name: str, item: StrPath | AnnData) -> AnnData:
     library = item if isinstance(item, AnnData) else _read(item)
     layers: Any = library.layers
-    counts = {"X": library.X} | {f"layer {n}": layers.get(n) for n in ("AD_ref", "AD_alt")}
-    missing = [
-        f"sparse integer {label}" for label, m in counts.items() if not _is_sparse_integer(m)
+    counts = {f"layer {n}": layers.get(n) for n in ("AD_ref", "AD_alt")}
+    missing = [] if _is_sparse(library.X, np.floating) else ["sparse float X"]
+    missing += [
+        f"sparse integer {label}" for label, m in counts.items() if not _is_sparse(m, np.integer)
     ]
     columns = (*_IDENTITY, *_RECOUNTED)
     missing += [f"var column {name}" for name in columns if name not in library.var]
@@ -149,6 +153,19 @@ def _layer_dtypes(libraries: list[Any]) -> dict[str, Any]:
     return dtypes
 
 
+# An outer join in anndata drops the zeros X stores, so X is stacked here with remapped columns.
+def _merged_x(libraries: list[Any], var_names: pd.Index) -> Any:
+    parts = []
+    for library in libraries:
+        x = library.X.tocsr()
+        columns = var_names.get_indexer(library.var_names)[x.indices]
+        shape = (x.shape[0], len(var_names))
+        parts.append(csr_matrix((x.data, columns, x.indptr), shape=shape))
+    merged = vstack(parts, format="csr")
+    merged.sort_indices()
+    return merged
+
+
 def _canonical(matrix: Any, dtype: Any) -> Any:
     matrix = matrix.astype(dtype, copy=False)
     matrix.sort_indices()
@@ -162,10 +179,11 @@ def concat(items: Mapping[str, StrPath | AnnData] | Iterable[StrPath | AnnData])
     `obs["library"]`, so merging a merged file appends a library name again. An `obs` column some
     libraries lack is missing for their cells. Variants are the union of the libraries, sorted by
     contig in the order of `uns["contigs"]`, then `start`, `end`, `ref` and `alt`. A contig on no
-    list goes after the listed ones. The columns `n_cells_covered`, `n_cells_alt`, `ref_reads` and
-    `alt_reads` are recounted from the merged layers. Every other `var` value on a shared variant,
-    such as `qual` or an INFO field, comes from the first library holding it, and later libraries
-    fill only the columns that library lacks entirely.
+    list goes after the listed ones. The merged `X` keeps every zero the libraries store. The
+    columns `n_cells_covered`, `n_cells_alt`, `ref_reads` and `alt_reads` are recounted from the
+    merged layers. Every other `var` value on a shared variant, such as `qual` or an INFO field,
+    comes from the first library holding it, and later libraries fill only the columns that library
+    lacks entirely.
 
     Args:
         items: Paths to h5ad files or AnnData objects. A mapping gives each library its name,
@@ -196,7 +214,7 @@ def concat(items: Mapping[str, StrPath | AnnData] | Iterable[StrPath | AnnData])
     var = _merged_var(libraries, merged.var_names)
     _recount(var, layers)
     return AnnData(
-        X=_canonical(merged.X, libraries[0].X.dtype),
+        X=_merged_x(libraries, merged.var_names),
         obs=merged.obs.set_axis(_text_index(merged.obs_names)),
         var=var.set_axis(_text_index(var.index)),
         layers=layers,

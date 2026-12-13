@@ -1,8 +1,8 @@
 use nalgebra_sparse::CsrMatrix;
 
-pub const X_ENCODING: &str = "number of copies of this ALT in the called genotype, capped at \
-    this ALT's read count, where a missing count is zero, with layers['GT'] uncapped; hom-ref and \
-    uncalled are not stored";
+pub const X_ENCODING: &str = "alternate allele fraction, AD_alt / (AD_ref + AD_alt) from the \
+    same row of the layers; stored, zeros included, where that sum is above zero and neither count \
+    is missing; layers['GT'] holds the copies of this ALT in the called genotype";
 
 pub enum LayerMatrix {
     I8(CsrMatrix<i8>),
@@ -29,7 +29,7 @@ pub struct Output {
     pub obs: Vec<(String, Column)>,
     pub var_names: Vec<String>,
     pub var: Vec<(String, Column)>,
-    pub x: CsrMatrix<i8>,
+    pub x: CsrMatrix<f32>,
     pub layers: Vec<(String, LayerMatrix)>,
     pub uns: Vec<(String, UnsValue)>,
 }

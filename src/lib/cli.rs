@@ -36,13 +36,15 @@ const CARGO_STYLING: Styles = Styles::styled()
 /// Convert a multi-sample VCF of single cells into an h5ad.
 ///
 /// Each VCF sample becomes a cell in `obs` and each ALT allele a variant in
-/// `var`. The `X` matrix holds the number of copies of this ALT in the called
-/// genotype, capped at this ALT's read count, where a missing count is zero, and
-/// the `GT` layer holds them uncapped; hom-ref and uncalled are not stored.
-/// Numeric FORMAT fields become sparse layers of plain counts, with zeros and
-/// missing values not stored. VEP annotation is optional: with `INFO/CSQ`, one
-/// consequence is picked per ALT and becomes typed `var` columns. The file is
-/// written once the whole VCF has been read, so a failed run leaves no output.
+/// `var`. The `X` matrix holds the alternate allele fraction, `AD_alt` over
+/// `AD_ref` plus `AD_alt` from the same row of the layers, stored wherever that
+/// sum is above zero, zero included. Pool cells by summing those layers rather
+/// than by averaging `X`. The `GT` layer holds the copies of this ALT in the
+/// called genotype. Numeric FORMAT fields become sparse layers of plain counts,
+/// with zeros and missing values not stored. VEP annotation is optional: with
+/// `INFO/CSQ`, one consequence is picked per ALT and becomes typed `var`
+/// columns. The file is written once the whole VCF has been read, so a failed
+/// run leaves no output.
 ///
 /// EXAMPLES
 ///

@@ -297,7 +297,6 @@ def test_an_error_input_fails_naming_the_problem_and_writes_nothing(name, locus,
     ("name", "field", "message"),
     [
         ("basic.vcf", "FORMAT/AD", "FORMAT/AD is required"),
-        ("basic.vcf", "FORMAT/GT", "FORMAT/GT cannot be excluded"),
         (
             "basic.vcf",
             "INFO/CSQ/symbol",
@@ -324,6 +323,14 @@ def test_an_exclusion_that_cannot_be_honored_is_an_error(name, field, message, t
     run = failed("--exclude-field", field, DATA / name, tmp_path / "out.h5ad")
     assert message in run.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+def test_excluding_gt_drops_the_gt_layer_and_its_checks(tmp_path):
+    source = DATA / "errors" / "gt-allele-range.vcf"
+    succeeded("--exclude-field", "FORMAT/GT", source, tmp_path / "out.h5ad")
+    adata = ad.read_h5ad(tmp_path / "out.h5ad")
+    assert "GT" not in adata.layers
+    assert adata.X.nnz == 2
 
 
 def from_the_library(_):
@@ -638,7 +645,8 @@ def test_the_help_lists_every_flag():
         "--exclude-field",
         "--threads",
         "MIT License",
-        "number of copies of this ALT in the called genotype",
+        "the alternate allele fraction, AD_alt over AD_ref plus AD_alt",
+        "rather than by averaging X",
     ):
         assert expected in flowed
     for unexpected in (

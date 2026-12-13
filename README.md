@@ -58,7 +58,8 @@ Variants are the union of the libraries, sorted by VCF header contig order, then
 The columns `n_cells_covered`, `n_cells_alt`, `ref_reads` and `alt_reads` are recounted from the merged layers.
 Any other `var` value on a shared variant, such as `qual` or an INFO field, comes from the first library holding it, and later libraries fill only the columns that library lacks entirely.
 A column that is text in one library and numeric in another stays text.
-The `X` matrix and the layers keep every stored value, since neither stores a zero.
+The `X` matrix keeps its stored zeros, and the layers keep every stored value.
+Plain `anndata.concat` drops those zeros when libraries hold different variants, so merge with annatar.
 
 ## Python
 
@@ -80,23 +81,22 @@ merged = annatar.concat(['a.h5ad', 'b.h5ad'])
 
 | Slot | Contents |
 | --- | --- |
-| `X` | Copies of each ALT in each cell's called genotype, capped at its read count |
+| `X` | Alternate allele fraction, `AD_alt / (AD_ref + AD_alt)`, stored where that sum is above 0 |
 | `layers` | Called copies as `GT`, and numeric FORMAT fields, such as `AD_ref`, `AD_alt` and `DP` |
 | `obs` | Per-cell counts, `n_sites_covered` and `n_sites_alt` |
 | `var` | One row per ALT allele, named `chrom:pos:ref:alt` |
 | `uns` | Provenance and the encoding of `X` |
 
-#### Genotypes
+#### Allele Fractions
 
-The `X` matrix holds the number of copies of the ALT in the called genotype, capped at that ALT's read count, so `0/1` is 1, and `1/1` is 2 with two or more alt reads and 1 with one.
-Hom-ref and uncalled cells are not stored, and neither is a call with no alt reads, where a missing alt count (`.`) is zero.
-So `X > 0` means a called carrier with alt reads, and `X.sum()` never exceeds the alt reads.
-A haploid ALT call is 1, so `X == 2` does not find it.
-Beside it, `layers['GT']` holds the copies as the VCF called them.
+The `X` matrix holds the alternate allele fraction, `AD_alt / (AD_ref + AD_alt)` from the same row of the layers, so it can be rebuilt from them.
+A cell with REF or ALT reads on the row has a stored value, 0 when none of them support the ALT, and a cell with neither, or with a missing count (`.`), has none.
+So at a variant a cell has alt reads (`X > 0`), reference reads only (a stored 0), or no reads of either (nothing stored), and at a multiallelic site the reads of another ALT count only on that ALT's row.
+For a group of cells, compute the pooled fraction as `AD_alt.sum() / (AD_ref + AD_alt).sum()` rather than averaging `X`, which weighs a cell with one read like a cell with fifty.
 
+The caller's genotype is kept apart in `layers['GT']`, as the copies of the ALT it called, so `0/1` is 1, `1/1` is 2 and a haploid ALT call is 1.
+A VCF without `FORMAT/GT`, or a run that excludes it, has no `GT` layer.
 The other layers are read counts, with zeros and missing values not stored.
-At a variant a cell is a carrier (`X > 0`, or `AD_alt > 0` for reads), reference (`AD_ref > 0` with no `X` or `AD_alt`), or has no data.
-A cell with reads but no call keeps them in the layers, and `AD_alt` counts alt reads in cells called `0/0`.
 
 #### Variants
 
