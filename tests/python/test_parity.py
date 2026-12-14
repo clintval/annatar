@@ -87,6 +87,7 @@ def test_read_vcf_equals_the_cli_output(path, run_cli, cli_output):
             ["--exclude-field", "INFO/AC", "--exclude-field", "FORMAT/DP"],
             {"exclude_fields": ["INFO/AC", "FORMAT/DP"]},
         ),
+        ("basic.vcf", ["--exclude-field", "FORMAT/GT"], {"exclude_fields": ["FORMAT/GT"]}),
         ("basic.vcf.gz", ["--threads", "2"], {"threads": 2}),
     ],
 )

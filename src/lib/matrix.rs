@@ -10,7 +10,7 @@ pub enum Cell {
 }
 
 pub struct Matrices {
-    pub x: CsrMatrix<i8>,
+    pub x: CsrMatrix<f32>,
     pub layers: Vec<(String, LayerMatrix)>,
     pub missing: Vec<(String, u64)>,
 }
@@ -60,7 +60,7 @@ struct Layer {
 
 pub struct SparseBuilder {
     n_obs: usize,
-    x: Columns<i8>,
+    x: Columns<f32>,
     called: Option<Columns<i8>>,
     layers: Vec<Layer>,
 }
@@ -106,11 +106,9 @@ impl SparseBuilder {
         }
     }
 
-    /// Rows must ascend within a column.
-    pub fn push_copies(&mut self, row: u32, copies: i8) {
-        if copies > 0 {
-            self.x.push(row, copies);
-        }
+    /// Rows must ascend within a column. A zero is stored.
+    pub fn push_fraction(&mut self, row: u32, fraction: f32) {
+        self.x.push(row, fraction);
     }
 
     /// Rows must ascend within a column. A missing value counts only at a cell with reads.
@@ -226,17 +224,16 @@ mod tests {
     }
 
     #[test]
-    fn x_stores_only_copies_above_zero() {
+    fn x_stores_every_pushed_fraction_including_a_zero() {
         let mut b = SparseBuilder::new(3, &int_layers());
-        b.push_copies(0, 0);
-        b.push_copies(1, 1);
-        b.push_copies(2, 2);
+        b.push_fraction(0, 0.0);
+        b.push_fraction(2, 0.25);
         b.end_column();
         let m = b.finish();
         assert_eq!(m.x.nnz(), 2);
-        assert_eq!(csr_entry(&m.x, 0, 0), None);
-        assert_eq!(csr_entry(&m.x, 1, 0), Some(1));
-        assert_eq!(csr_entry(&m.x, 2, 0), Some(2));
+        assert_eq!(csr_entry(&m.x, 0, 0), Some(0.0));
+        assert_eq!(csr_entry(&m.x, 1, 0), None);
+        assert_eq!(csr_entry(&m.x, 2, 0), Some(0.25));
     }
 
     #[test]
@@ -262,11 +259,11 @@ mod tests {
     #[test]
     fn x_does_not_follow_the_layers() {
         let mut b = SparseBuilder::new(2, &int_layers());
-        b.push_copies(0, 1);
+        b.push_fraction(0, 1.0);
         b.push_cell(0, 1, int_cell(3), true);
         b.end_column();
         let m = b.finish();
-        assert_eq!(csr_entry(&m.x, 0, 0), Some(1));
+        assert_eq!(csr_entry(&m.x, 0, 0), Some(1.0));
         let LayerMatrix::I32(ad) = &m.layers[0].1 else {
             panic!("wrong kind")
         };
@@ -319,18 +316,20 @@ mod tests {
     #[test]
     fn columns_accumulate_across_pushes() {
         let mut b = SparseBuilder::new(2, &int_layers());
-        b.push_copies(1, 1);
+        b.push_fraction(1, 0.5);
         b.push_cell(0, 1, int_cell(7), true);
         b.end_column();
-        b.push_copies(0, 3);
-        b.push_copies(1, 2);
+        b.push_fraction(0, 0.0);
+        b.push_fraction(1, 0.75);
         b.push_cell(0, 0, int_cell(8), true);
         b.push_cell(0, 1, int_cell(9), true);
         b.end_column();
         let m = b.finish();
         assert_eq!((m.x.nrows(), m.x.ncols()), (2, 2));
-        assert_eq!(csr_entry(&m.x, 1, 0), Some(1));
-        assert_eq!(csr_entry(&m.x, 0, 1), Some(3));
+        assert_eq!(m.x.nnz(), 3);
+        assert_eq!(csr_entry(&m.x, 1, 0), Some(0.5));
+        assert_eq!(csr_entry(&m.x, 0, 1), Some(0.0));
+        assert_eq!(csr_entry(&m.x, 1, 1), Some(0.75));
         let LayerMatrix::I32(ad) = &m.layers[0].1 else {
             panic!("wrong kind")
         };

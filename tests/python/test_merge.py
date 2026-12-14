@@ -249,8 +249,8 @@ def test_the_result_reads_in_h5py_and_anndata(tmp_path):
             lambda adata: adata.layers.__setitem__("AD_alt", adata.layers["AD_alt"].astype(float)),
             "no sparse integer layer AD_alt",
         ),
-        (lambda adata: setattr(adata, "X", adata.X.astype(float)), "no sparse integer X"),
-        (lambda adata: setattr(adata, "X", adata.X.toarray()), "no sparse integer X"),
+        (lambda adata: setattr(adata, "X", adata.X.astype(np.int8)), "no sparse float X"),
+        (lambda adata: setattr(adata, "X", adata.X.toarray()), "no sparse float X"),
         (lambda adata: adata.var.pop("ref_reads"), "no var column ref_reads"),
         (lambda adata: adata.var.pop("chrom"), "no var column chrom"),
         (

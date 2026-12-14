@@ -13,11 +13,12 @@ import scipy.sparse as sp
 
 from conftest import BINARY
 from conftest import DATA
+from conftest import stored
 
 X_ENCODING = (
-    "number of copies of this ALT in the called genotype, capped at this ALT's read count, "
-    "where a missing count is zero, with layers['GT'] uncapped; "
-    "hom-ref and uncalled are not stored"
+    "alternate allele fraction, AD_alt / (AD_ref + AD_alt) from the same row of the layers; "
+    "stored, zeros included, where that sum is above zero and neither count is missing; "
+    "layers['GT'] holds the copies of this ALT in the called genotype"
 )
 
 
@@ -55,7 +56,7 @@ def assert_same_tables(left, right):
 
 def test_output_encodings(tmp_path):
     a = convert(tmp_path, "basic.vcf")
-    assert a.shape == (3, 5) and a.X.dtype == np.int8 and sp.issparse(a.X)
+    assert a.shape == (3, 5) and a.X.dtype == np.float32 and sp.issparse(a.X)
     assert a.layers["AD_alt"].dtype == np.int32 and a.layers["AD_alt"][0, 0] == 3
     assert isinstance(a.var["SYMBOL"].dtype, pd.CategoricalDtype)
     assert pd.isna(a.var["ClinVar_CLNSIG"].iloc[0])
@@ -80,8 +81,9 @@ def test_multiallelic_gives_one_column_per_alt(tmp_path):
         "chr1:200:GAAA:GA",
     ]
     t, g = a.var_names.get_loc("chr1:100:C:T"), a.var_names.get_loc("chr1:100:C:G")
-    c1 = a.obs_names.get_loc("c1")
-    assert dense(a.X)[c1, t] == 0 and dense(a.X)[c1, g] == 1
+    c1, c2 = a.obs_names.get_loc("c1"), a.obs_names.get_loc("c2")
+    assert stored(a.X)[c1, t] == 0 and stored(a.X)[c1, g] == pytest.approx(0.4)
+    assert stored(a.X)[c2, t] == 1 and stored(a.X)[c2, g] == 1
     assert list(a.var["Consequence"].iloc[:2]) == ["missense_variant", "stop_gained"]
     assert list(a.var["AC"].iloc[:2]) == [2, 3]
     assert list(a.var["alt_reads"].iloc[:2]) == [11, 9]
@@ -194,16 +196,21 @@ def test_a_structural_alt_with_no_entry_keeps_an_empty_row(tmp_path):
 
 def test_a_haploid_alt_call_is_one_copy(tmp_path):
     a = convert(tmp_path, "haploid.vcf")
-    assert dense(a.X)[:, 0].tolist() == [1, 0, 0]
+    assert dense(a.layers["GT"])[:, 0].tolist() == [1, 0, 0]
+    np.testing.assert_array_equal(stored(a.X)[:, 0], [1, 0, np.nan])
 
 
-def test_x_is_copies_of_this_alt_in_the_called_genotype(tmp_path):
+def test_x_is_alt_over_ref_and_alt_reads_on_its_row_at_any_call(tmp_path):
     a = convert(tmp_path, "copies.vcf")
-    assert a.X.dtype == np.int8
-    assert (a.X.data == 0).sum() == 0
+    assert a.X.dtype == np.float32
     g, t = a.var_names.get_loc("chr1:100:A:G"), a.var_names.get_loc("chr1:100:A:T")
-    assert dense(a.X)[:, g].tolist() == [1, 2, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    assert dense(a.X)[:, t].tolist() == [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    nan = np.nan
+    np.testing.assert_allclose(
+        stored(a.X)[:, g], [3 / 8, 1, 3 / 5, 1, 1, 0, 1 / 3, nan, 0, nan, nan, nan, 0, nan], 1e-6
+    )
+    np.testing.assert_allclose(
+        stored(a.X)[:, t], [0, nan, 0, nan, nan, 0, 0, nan, 3 / 8, nan, nan, nan, 0, 1], 1e-6
+    )
 
 
 def test_coverage_is_reads_and_counts_follow_it(tmp_path):
@@ -231,6 +238,7 @@ def test_a_cell_whose_reads_all_support_another_alt_is_not_covered_in_this_colum
     assert dense(a.layers["AD_ref"])[cell, g] == 0 and dense(a.layers["AD_alt"])[cell, g] == 0
     assert a.obs["n_sites_covered"].iloc[cell] == 1
     assert dense(a.layers["AD_alt"])[cell, t] == 4
+    assert np.isnan(stored(a.X)[cell, g]) and stored(a.X)[cell, t] == 1
 
 
 ANNOTATION = {
@@ -274,9 +282,9 @@ def test_no_records_has_every_sample_and_no_variants(tmp_path):
     assert a.layers["AD_ref"].shape == (3, 0)
 
 
-def test_no_gt_has_an_empty_x_and_still_has_layers(tmp_path):
+def test_no_gt_still_has_x_and_layers(tmp_path):
     a = convert(tmp_path, "no-gt.vcf")
-    assert a.X.nnz == 0
+    np.testing.assert_allclose(stored(a.X)[:, 0], [0.375, 0, np.nan])
     assert dense(a.layers["AD_alt"]).tolist() == [[3], [0], [0]]
     assert a.layers["AD_alt"].nnz == 1
     assert a.layers["AD_ref"].nnz == 2
@@ -284,10 +292,10 @@ def test_no_gt_has_an_empty_x_and_still_has_layers(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["basic.vcf", "multiallelic.vcf", "question.vcf", "typed-fields.vcf", "copies.vcf"])
-def test_no_matrix_stores_a_zero_or_a_nan(tmp_path, name):
+def test_no_layer_stores_a_zero_and_no_matrix_a_nan(tmp_path, name):
     a = convert(tmp_path, name)
-    assert (a.X.data == 0).sum() == 0
-    for key in a.layers.keys():
+    assert not np.isnan(a.X.data).any()
+    for key in [key for key in a.layers if key is not None]:
         data = a.layers[key].data
         assert (data == 0).sum() == 0 and not np.isnan(data).any(), key
 
@@ -317,7 +325,7 @@ def test_skipped_alts_keep_the_original_positions(tmp_path):
     a = convert(tmp_path, "symbolic.vcf")
     column = a.var_names.get_loc("chr1:200:A:G")
     assert dense(a.layers["AD_alt"])[0, column] == 3
-    assert dense(a.X)[0, column] == 1
+    assert dense(a.X)[0, column] == pytest.approx(0.375)
     assert a.var["AC"].iloc[column] == 1
 
 
@@ -327,7 +335,7 @@ def test_star_alts_get_no_row_and_keep_their_slots(tmp_path):
     assert a.var["AC"].tolist() == [1, 2]
     assert dense(a.layers["AD_alt"])[0].tolist() == [3, 3]
     assert dense(a.layers["AF"])[0].tolist() == pytest.approx([0.3, 0.3])
-    assert dense(a.X)[0].tolist() == [1, 1]
+    assert dense(a.X)[0].tolist() == pytest.approx([0.375, 0.375])
     assert a.obs["n_sites_alt"].tolist() == [2, 0]
     assert a.var["Consequence"].tolist() == ["frameshift_variant", "missense_variant"]
 
@@ -520,7 +528,7 @@ def test_an_outer_join_on_different_variants_keeps_every_stored_value(tmp_path):
     adata = ad.concat(samples, join="outer", index_unique="-")
     for key in ["AD_ref", "AD_alt"]:
         assert adata.layers[key].nnz == samples["a"].layers[key].nnz + samples["b"].layers[key].nnz
-    assert adata.X.nnz == samples["a"].X.nnz + samples["b"].X.nnz
+    assert annatar.concat(samples).X.nnz == samples["a"].X.nnz + samples["b"].X.nnz
 
 
 def test_every_info_shape_and_type_reads_back(tmp_path):
@@ -679,7 +687,7 @@ def test_the_whole_question_selects_one_variant(tmp_path):
     a = convert(tmp_path, "question.vcf")
     hits = a[:, (a.var["SYMBOL"] == "TP53") & a.var["ClinVar_CLNSIG"].isin(["Pathogenic", "Likely_pathogenic"])]
     assert list(hits.var_names) == ["chr17:7674220:C:T"]
-    assert hits.X.nnz == 2
+    assert (hits.X.data > 0).sum() == 2
 
 
 @pytest.mark.filterwarnings("ignore:The inplace keyword in DataFrame")
