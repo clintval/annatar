@@ -613,7 +613,7 @@ def test_missing_ids_read_as_an_all_missing_categorical(tmp_path):
 
 def test_uns_records_provenance(tmp_path):
     a = convert(tmp_path, "basic.vcf")
-    assert a.uns["annatar_version"] == "0.1.0"
+    assert a.uns["annatar_version"] == annatar.__version__
     assert a.uns["source_vcf"] == "basic.vcf"
     assert a.uns["command_line"].endswith("basic.vcf.h5ad")
     assert [line.split("=")[0] for line in a.uns["vep_header"]] == ["##VEP", "##VEP-command-line"]
